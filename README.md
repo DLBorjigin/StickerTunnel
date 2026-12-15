@@ -1,5 +1,7 @@
 <p align="center"><img src="src/public/docs/icon.png" width="80" alt="Distorted Face"></p>
 
+若有需要，欢迎随时在这里/通过邮箱DulaanBorjigin@outlook.com/通过小红书NLD721肘我  
+
 # StickerTunnel
 
 在 Windows 上整理微信和 QQ 的收藏表情。可以双向补齐、单向挑选、检查重复，也可以只整理某一边。操作在后台运行。
