@@ -10,7 +10,7 @@ import shutil
 import warnings
 from PIL import Image, UnidentifiedImageError
 
-VERSION = '0.1.1-prototype'
+from sticker_version import VERSION
 MAX_BYTES = 30 * 1024 * 1024
 MAX_FILES = 10000
 EXTENSIONS = {'GIF': '.gif', 'PNG': '.png', 'JPEG': '.jpg', 'WEBP': '.webp'}

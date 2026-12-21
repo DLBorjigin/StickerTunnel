@@ -1,5 +1,7 @@
 """Build only from listed files into a fresh directory. Python 3.12 on Windows x64."""
 from pathlib import Path
+import re
+from sticker_version import VERSION
 import sys, subprocess, shutil, hashlib, tempfile, zipfile, argparse, importlib.metadata, urllib.request
 from sticker_art import distorted_face
 from weq_guide import SETUP_SHA, SETUP_NAME
@@ -7,21 +9,49 @@ from tunnel_services import AGENT_SHA
 
 SRC=Path(__file__).resolve().parent
 BASE=SRC.parent
-WORK=BASE/"work"/"publish-040"
-OUT=BASE/"releases"/"StickerTunnel-0.4.0-GitHub"
-NAME="StickerTunnel-0.4.0"
+NAME=f"StickerTunnel-{VERSION}"
+WORK=BASE/"work"/f"build-{VERSION}"
+OUT=BASE/"releases"/f"{NAME}-GitHub"
 WEQ_URL="https://github.com/DevvveQ/WeQ/releases/download/v2.8.4/"+SETUP_NAME
 WX_URL="https://github.com/thisnick/agent-wechat/releases/download/v4.6.2/wx-v4.6.2-win32-x64.exe"
 MODULES="""bridge cleanup_review duplicate_cleanup qq_import qq_originals qq_recovery space_review
-sticker_art sticker_capacity sticker_sync sync_filter sync_picker sync_profiles tunnel_core
+sticker_art sticker_capacity sticker_sync sticker_version sync_filter sync_picker sync_profiles tunnel_core
 tunnel_glass tunnel_services visual_match weq weq_guide""".split()
 TESTS="""bridge duplicate_cleanup profiles_selection qq_import qq_originals reliability sticker_capacity
-sync_login sync_settings tunnel_sync visual_match weq weq_guide""".split()
+agent_startup sync_login sync_settings tunnel_sync visual_match weq weq_guide""".split()
 
 
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def version_file(stage):
+    numbers=tuple(map(int,VERSION.split(".")))+(0,)
+    path=stage/"version.txt"
+    path.write_text(f"""VSVersionInfo(
+    ffi=FixedFileInfo(filevers={numbers},prodvers={numbers},mask=63,flags=0,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
+    kids=[StringFileInfo([StringTable('080404B0',[
+        StringStruct('FileDescription','StickerTunnel'),
+        StringStruct('ProductName','StickerTunnel'),
+        StringStruct('OriginalFilename','StickerTunnel.exe'),
+        StringStruct('FileVersion','{VERSION}'),
+        StringStruct('ProductVersion','{VERSION}')])]),
+        VarFileInfo([VarStruct('Translation',[2052,1200])])])""",encoding="utf8")
+    return path
+
+
+def check_versions():
+    readme=(DOCS/"README.md").read_text(encoding="utf8")
+    guide=(PUBLIC/"使用说明.txt").read_text(encoding="utf8")
+    changelog=(DOCS/"CHANGELOG.md").read_text(encoding="utf8")
+    link=f"https://github.com/DLBorjigin/StickerTunnel/releases/download/v{VERSION}/{NAME}-Windows-x64.zip"
+    for content in (readme,guide):
+        if set(re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.])",content)) - {VERSION,"2.8.4","4.6.2"}:
+            raise ValueError("请核对使用说明、下载地址和组件版本")
+    if (link not in readme or not guide.startswith("StickerTunnel "+VERSION+" ")
+            or changelog.partition("## ")[2].splitlines()[:1]!=[VERSION]):
+        raise ValueError("文档与当前版本不一致，请检查 README、更新记录和使用说明")
 
 
 def freeze(stage):
@@ -30,7 +60,7 @@ def freeze(stage):
     distorted_face(256).save(icon,sizes=[(i,i) for i in sizes],
                              append_images=[distorted_face(i) for i in sizes[:-1]])
     subprocess.run([sys.executable,"-m","PyInstaller","--onedir","--windowed","--noupx",
-        "--log-level","WARN","--name","StickerTunnel","--icon",str(icon),
+        "--log-level","WARN","--name","StickerTunnel","--icon",str(icon),"--version-file",str(version_file(stage)),
         "--workpath",str(stage/"build"),"--specpath",str(stage),"--distpath",str(stage/"dist"),
         "--exclude-module","cryptography","--exclude-module","numpy","--exclude-module","pytest",
         str(SRC/"sticker_sync.py")],cwd=stage,check=True)
@@ -52,6 +82,7 @@ def copy(src,dest):
 
 
 def prepare(fetch):
+    check_versions()
     WORK.mkdir(parents=True,exist_ok=True)
     for path,url,expected in [(WORK/SETUP_NAME,WEQ_URL,SETUP_SHA),
                                (BASE/"runtime/agent-wechat/wx.exe",WX_URL,AGENT_SHA)]:
@@ -72,7 +103,8 @@ def complete(app):
     prepare(False)
     copy(WORK/SETUP_NAME,app/"installers"/SETUP_NAME)
     copy(BASE/"runtime/agent-wechat/wx.exe",app/"runtime/agent-wechat/wx.exe")
-    for path in (PUBLIC/"licenses").glob("*.txt"):
+    for name in ("Agent-WeChat","libffi","OpenSSL","Tcl","WeQ"):
+        path=PUBLIC/"licenses"/(name+".txt")
         copy(path,app/"licenses"/path.name)
     copy(Path(sys.base_prefix)/"LICENSE.txt",app/"licenses/Python.txt")
     copy(Path(sys.base_prefix)/"tcl/tk8.6/license.terms",app/"licenses/Tk.txt")
@@ -111,11 +143,10 @@ def package(app,out):
     copy(IGNORE,repo/".gitignore")
     for name in ("main","settings","guide","icon"):
         copy(PUBLIC/"docs"/(name+".png"),repo/"src/public/docs"/(name+".png"))
-    for path in (PUBLIC/"licenses").glob("*.txt"):
+    for name in ("Agent-WeChat","libffi","OpenSSL","Tcl","WeQ"):
+        path=PUBLIC/"licenses"/(name+".txt")
         copy(path,repo/"src/public/licenses"/path.name)
-    # Optional local release notes belong outside both archives.
-    for note in (SRC/"maintainer").glob("*.md"):
-        copy(note,out/note.name)
+    copy(PUBLIC/"docs/download.svg",repo/"src/public/docs/download.svg")
     userzip=release/(NAME+"-Windows-x64.zip")
     sourcezip=out/(NAME+"-source.zip")
     archive(repo,sourcezip,NAME)

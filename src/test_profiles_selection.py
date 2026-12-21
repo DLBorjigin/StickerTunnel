@@ -68,9 +68,14 @@ class Profiles(unittest.TestCase):
     def test_new_slot_with_existing_service(self):
         agent=Mock()
         agent.read_bytes.return_value=b"fake"
+        store=self.root/"work"/"agent"/"profile-store"
+        store.mkdir(parents=True)
+        token=store/"api-token"
+        token.write_bytes(b"placeholder")
+        self.enterContext(patch.multiple(svc,USER=store,TOKEN=token))
         with profiles.scope(self.key),patch.object(svc,"AGENT",agent),patch.object(svc,"AGENT_SHA",sha(b"fake")),patch.object(svc,"call") as call,patch.object(svc.subprocess,"Popen") as popen:
             slot=profiles.slot()
-            call.side_effect=[StopSync("missing"),{"items":[]},{"items":[]},{},{"id":slot}]
+            call.side_effect=[StopSync("missing"),{"items":[{"id":"main"}]},{},{"id":slot}]
             self.assertEqual(svc.ensure_agent()["id"],slot)
             call.assert_any_call("accounts","create",slot,select=False,timeout=15)
             popen.assert_not_called()

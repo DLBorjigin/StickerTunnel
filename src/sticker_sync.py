@@ -1,5 +1,6 @@
 """StickerTunnel desktop. All client I/O stays on the worker thread."""
 import ctypes
+from sticker_version import VERSION
 import os
 from pathlib import Path
 import queue
@@ -195,7 +196,7 @@ class App:
     def __init__(self,root,scale=None):
         self.root=root
         install(root,scale)
-        root.title("StickerTunnel  ·  表情同步  0.4.0")
+        root.title(f"StickerTunnel  ·  表情同步  {VERSION}")
         root.configure(bg=BG)
         root.geometry(f"{px(910)}x{px(680)}")
         root.minsize(px(808),px(635))

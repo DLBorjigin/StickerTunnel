@@ -1,6 +1,9 @@
 """Local WeQ browser service and Agent WeChat adapters. No client UI access."""
 from pathlib import Path
+import errno
 import io
+import socket
+import stat
 import json
 import os
 import re
@@ -26,7 +29,8 @@ CREATE=getattr(subprocess,"CREATE_NO_WINDOW",0)
 USER=ROOT/"work"/"agent-wechat-sticker-pilot"/"profile-store"
 AGENT=ROOT/"runtime"/"agent-wechat"/"wx.exe"
 AGENT_SHA="133d35a7955595ec3a7e17260eac7232cbdc77c1efdea0b0dbe8f62a35de244a"
-ENDPOINT="http://127.0.0.1:6179"
+AGENT_ADDRESS=("127.0.0.1",6179)
+ENDPOINT="http://%s:%s"%AGENT_ADDRESS
 TOKEN=USER/"api-token"
 OPTS=["--server",ENDPOINT,"--token-file",str(TOKEN),"--json"]
 ALIAS="sticker-pilot"
@@ -218,41 +222,89 @@ def call(*args,select=True,timeout=105):
     return body
 
 
-def _open_slot():
-    # Creating a managed account must not replace an existing sign-in.
-    if slot():
-        entries=call("accounts","list",select=False,timeout=6)["items"]
-        if not any(row.get("id")==slot() for row in entries):
-            call("accounts","create",slot(),select=False,timeout=15)
+def _open_slot(entries):
+    # A crash after generating api-token can leave the first account uncreated.
+    # Only initialize an explicitly empty account list, never replace a login.
+    if entries == []:
+        call("accounts","create","--alias",ALIAS,select=False,timeout=15)
+    if slot() and not any(row.get("id")==slot() for row in entries):
+        call("accounts","create",slot(),select=False,timeout=15)
     return call("auth","status",timeout=8)
 
 
+def _check_profile_path():
+    # Never follow a junction or link when repairing an old empty directory.
+    for path in (USER.parent.parent, USER.parent, USER):
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(info.st_mode) or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise StopSync("微信登录目录是链接或异常文件。请完整解压到本机普通文件夹，保留原目录。")
+
+
+def _prepare_profile():
+    # Agent WeChat creates its own private profile-store. Older builds mistakenly
+    # created it with inherited permissions. rmdir cannot remove any files,
+    # even if another process populated the directory after the check.
+    USER.parent.mkdir(parents=True,exist_ok=True)
+    _check_profile_path()
+    if USER.is_dir() and not any(USER.iterdir()):
+        USER.rmdir()
+
+
+def _check_port():
+    # Probe only after attempts to reuse our own service have failed.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(AGENT_ADDRESS)
+        except OSError as exc:
+            if exc.errno==errno.EADDRINUSE or getattr(exc,"winerror",None)==10048:
+                raise StopSync("本机 6179 端口正在使用。请退出其他 StickerTunnel 实例，必要时重启电脑后只打开一份。") from None
+            raise StopSync("本机无法使用 6179 端口。请检查系统的本机端口限制，无需开启远程访问。") from None
+
+
 def ensure_agent():
-    require(AGENT.is_file() and sha(AGENT.read_bytes())==AGENT_SHA,"请检查 runtime 下的 Agent WeChat 4.6.2。")
     try:
-        return call("auth","status",timeout=8)
-    except StopSync:
-        pass
-    # An already-running service can be missing only the newly selected slot.
-    try:call("accounts","list",select=False,timeout=4)
-    except StopSync:pass
-    else:return _open_slot()
-    fresh=not TOKEN.exists()
-    USER.mkdir(parents=True,exist_ok=True)
-    proc=subprocess.Popen([str(AGENT),"--data-dir",str(USER),"--listen","127.0.0.1:6179","serve"],
-                          creationflags=CREATE,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL)
+        require(AGENT.is_file() and sha(AGENT.read_bytes())==AGENT_SHA,"请检查 runtime 下的 Agent WeChat 4.6.2。")
+        _check_profile_path()
+    except OSError:
+        raise StopSync("无法读取微信组件或登录目录。请检查解压是否完整及本机文件访问权限。") from None
+    if TOKEN.is_file():
+        try:
+            return call("auth","status",timeout=8)
+        except StopSync:
+            pass
+        try:
+            entries=call("accounts","list",select=False,timeout=4)["items"]
+        except StopSync:
+            pass
+        else:
+            return _open_slot(entries)
+
+    _check_port()
+    try:
+        _prepare_profile()
+    except OSError:
+        raise StopSync("微信登录目录不可写。请退出程序，完整解压到个人可写的本机目录，保留原有 work 和 data。") from None
+    try:
+        proc=subprocess.Popen([str(AGENT),"--data-dir",str(USER),"--listen",ENDPOINT.removeprefix("http://"),"serve"],
+                              creationflags=CREATE,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+    except OSError:
+        raise StopSync("无法运行微信组件。请检查 runtime 下的 wx.exe 是否完整、是否被系统阻止。") from None
     for _ in range(22):
         time.sleep(.5)
-        if proc.poll() is not None:break
-        if TOKEN.exists():
+        if proc.poll() is not None:
+            _check_port()
+            raise StopSync("微信组件启动后退出。请检查登录目录权限，保留原目录并在本机可写的新目录试用完整包。")
+        if TOKEN.is_file():
             try:
-                call("accounts","list",select=False,timeout=3)
+                entries=call("accounts","list",select=False,timeout=3)["items"]
             except StopSync:
                 continue
-            if fresh:call("accounts","create","--alias",ALIAS,select=False)
-            return _open_slot()
-    raise StopSync("微信服务未启动，请检查本机 6179 端口。")
+            return _open_slot(entries)
+    raise StopSync("微信服务尚未就绪。请稍等片刻再重试原操作，不要删除登录目录或重复打开程序。")
 
 
 class LoginError(StopSync):
